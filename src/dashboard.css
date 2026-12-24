@@ -576,6 +576,24 @@
 .tt-settings-reset + .tt-done {
   margin-top: 8px;
 }
+.tt-notification-test {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 20px;
+}
+.tt-notification-test p {
+  color: var(--muted);
+  font-size: 12px;
+}
+.tt-notification-test p:empty {
+  display: none;
+}
+.tt-notification-test button:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
 .tt-timeframe-option {
   cursor: pointer;
 }

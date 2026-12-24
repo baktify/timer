@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { playSound, playSoundPreview, unlockAudio } from './alerts'
-import { notificationPermission, showCloseNotification } from './notifications'
+import { notificationPermission, requestNotificationPermission, showCloseNotification, showDesktopNotification } from './notifications'
 import { clockOptions, defaultTimeframeSettings, optionalFrameIds, readPreferences, storePreferences, themes } from './preferences'
 import type { Preferences, TimeframeSettings } from './preferences'
 import { clock, duration, frames, fullDate, minute, minuteStart, pad, scheduledCloses, shortClock, utc, utcOffset } from './schedule'
@@ -12,6 +12,9 @@ import './dashboard.css'
 
 const focusFrameIds = frames.filter(frame => frame.minutes <= 5).map(frame => frame.id)
 const optionalFrames = frames.filter(frame => optionalFrameIds.includes(frame.id))
+const notificationTestDelay = 10_000
+const notificationPermissionMessage = 'Allow notifications for this site in your browser settings.'
+const notificationUnavailableMessage = 'Desktop notifications require a supported browser and a secure connection.'
 const panelCopy = {
   history: { title: 'Close history', description: 'Scheduled closes · past 24 hours' },
   sound: { title: 'Sound settings', description: 'Choose and preview alert sounds, then select Apply.' },
@@ -87,6 +90,11 @@ export default function App() {
   const [audioError, setAudioError] = useState(false)
   const [requestingNotifications, setRequestingNotifications] = useState(false)
   const [notificationError, setNotificationError] = useState(false)
+  const [notificationTest, setNotificationTest] = useState<{ pending: boolean; message: string; sendAt?: number }>({
+    pending: false, message: '',
+  })
+  const notificationTestTimer = useRef<number | undefined>(undefined)
+  const notificationConfirmationTimer = useRef<number | undefined>(undefined)
   const [panel, setPanel] = useState<Panel | null>(null)
   const [soundDraft, setSoundDraft] = useState<Preferences['sounds']>({})
   const [timeframeDraft, setTimeframeDraft] = useState(defaultTimeframeSettings)
@@ -96,6 +104,8 @@ export default function App() {
   const [themeOpen, setThemeOpen] = usePopover(themeRef)
   const [clockOpen, setClockOpen] = usePopover(clockRef)
   const focusActive = focusFrameIds.every(id => enabled.includes(id))
+  const testSecondsLeft = notificationTest.sendAt === undefined ? null
+    : Math.ceil(Math.min(notificationTestDelay, Math.max(1, notificationTest.sendAt - now)) / 1000)
 
   function update<Key extends keyof Preferences>(key: Key, value: Preferences[Key]) {
     setPreferences(previous => ({ ...previous, [key]: value }))
@@ -140,6 +150,10 @@ export default function App() {
   }
 
   useEffect(() => storePreferences(preferences), [preferences])
+  useEffect(() => () => {
+    window.clearTimeout(notificationTestTimer.current)
+    window.clearTimeout(notificationConfirmationTimer.current)
+  }, [])
 
   useEffect(() => {
     const tick = () => setNow(Date.now())
@@ -181,6 +195,7 @@ export default function App() {
   const currentMinute = minuteStart(now)
   const active = useMemo(() => frames.filter(frame => enabled.includes(frame.id)), [enabled])
   const visibleFrames = frames.filter(frame => !optionalFrameIds.includes(frame.id) || shownExtraFrames.includes(frame.id))
+  const soundFrames = frames.filter(frame => !optionalFrameIds.includes(frame.id) || enabled.includes(frame.id))
   const normalFrameIds = visibleFrames.filter(frame => frame.minutes >= 15 && frame.minutes <= 240).map(frame => frame.id)
   const normalActive = normalFrameIds.every(id => enabled.includes(id))
   const { upcoming, history } = useMemo(
@@ -218,12 +233,55 @@ export default function App() {
     setRequestingNotifications(true)
     setNotificationError(false)
     try {
-      const result = permission === 'default' ? await Notification.requestPermission() : permission
+      const result = await requestNotificationPermission()
       if (result === 'granted') update('desktopNotifications', true)
     } catch {
       setNotificationError(true)
     } finally {
       setRequestingNotifications(false)
+    }
+  }
+
+  async function testNotification() {
+    if (notificationTest.pending) return
+    window.clearTimeout(notificationConfirmationTimer.current)
+    setNotificationTest({ pending: true, message: 'Checking notification permission…' })
+    // Start audio activation while the button click is still a browser user gesture.
+    void unlockAudio().then(ready => {
+      if (ready) setAudioReady(true)
+    })
+
+    const finish = (message: string) => setNotificationTest({ pending: false, message })
+    try {
+      const result = await requestNotificationPermission()
+      if (result !== 'granted') {
+        finish(result === 'unavailable' ? notificationUnavailableMessage : notificationPermissionMessage)
+        return
+      }
+      setNotificationTest({ pending: true, message: '', sendAt: Date.now() + notificationTestDelay })
+      notificationTestTimer.current = window.setTimeout(() => {
+        setNotificationTest({ pending: true, message: 'Sending test notification…' })
+        showDesktopNotification('Trading Timer test notification', 'This is a test of your candle-close notifications.', delivered => {
+          if (!delivered) {
+            finish('The browser could not show the test notification.')
+            return
+          }
+          setNotificationTest({ pending: true, message: 'Test notification sent.' })
+          notificationConfirmationTimer.current = window.setTimeout(() => {
+            setNotificationTest(previous => ({ ...previous, message: '' }))
+          }, 5000)
+          void playSound('Raven').then(played => {
+            if (played) {
+              setNotificationTest(previous => ({ ...previous, pending: false }))
+            } else {
+              window.clearTimeout(notificationConfirmationTimer.current)
+              finish('Test notification sent. The browser could not play the sound.')
+            }
+          })
+        })
+      }, notificationTestDelay)
+    } catch {
+      finish('The browser could not enable test notifications.')
     }
   }
 
@@ -251,9 +309,9 @@ export default function App() {
     ? 'Sound playback is unavailable. Try an alert preview.'
     : alerts && !audioReady && showAudioPrompt ? 'Interact with the page to enable sound.' : ''
   const notificationStatus = permission === 'denied'
-    ? 'Allow notifications for this site in your browser settings.'
+    ? notificationPermissionMessage
     : permission === 'unavailable'
-      ? 'Desktop notifications require a supported browser and a secure connection.'
+      ? notificationUnavailableMessage
       : notificationError ? 'The browser could not show desktop notifications.' : ''
 
   return (
@@ -467,7 +525,7 @@ export default function App() {
                 <CloseHistoryRows history={history} />
               </div>
             )}
-            {panel === 'sound' && frames.map(frame => {
+            {panel === 'sound' && soundFrames.map(frame => {
               const sound = soundDraft[frame.id] ?? defaultSounds[frame.id]
               return (
                 <div className="tt-setting" key={frame.id}>
@@ -518,6 +576,16 @@ export default function App() {
               </section>
             )}
             {panel === 'sound' && audioError && <p className="tt-audio-error" role="status">{audioStatus}</p>}
+            {panel === 'sound' && (
+              <div className="tt-notification-test">
+                <button className="tt-outline" type="button" disabled={notificationTest.pending}
+                  onClick={() => void testNotification()}>Test notification</button>
+                {testSecondsLeft !== null && (
+                  <p role="timer">Sending a test notification in {testSecondsLeft} {testSecondsLeft === 1 ? 'second' : 'seconds'}.</p>
+                )}
+                <p role="status">{notificationTest.message}</p>
+              </div>
+            )}
             {panel !== 'history' && (
               <>
                 <button className="tt-outline tt-settings-reset" type="button"
