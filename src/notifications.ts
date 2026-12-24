@@ -1,6 +1,7 @@
 import type { Frame } from './schedule'
 
-const displayDuration = 10_000
+const testNotificationDuration = 10_000
+const candleNotificationDuration = 30_000
 
 export function notificationPermission() {
   if (!window.isSecureContext || !('Notification' in window)) return 'unavailable'
@@ -12,7 +13,12 @@ export function requestNotificationPermission() {
   return permission === 'default' ? Notification.requestPermission() : Promise.resolve(permission)
 }
 
-export function showDesktopNotification(title: string, body: string | undefined, onDelivery: (delivered: boolean) => void) {
+export function showDesktopNotification(
+  title: string,
+  body: string | undefined,
+  onDelivery: (delivered: boolean) => void,
+  displayDuration = testNotificationDuration,
+) {
   if (notificationPermission() !== 'granted') {
     onDelivery(false)
     return
@@ -25,9 +31,12 @@ export function showDesktopNotification(title: string, body: string | undefined,
       requireInteraction: true,
       silent: true,
     })
-    const timeout = window.setTimeout(() => notice.close(), displayDuration)
+    let timeout: number | undefined
     notice.addEventListener('close', () => window.clearTimeout(timeout), { once: true })
-    notice.addEventListener('show', () => onDelivery(true), { once: true })
+    notice.addEventListener('show', () => {
+      timeout = window.setTimeout(() => notice.close(), displayDuration)
+      onDelivery(true)
+    }, { once: true })
     notice.addEventListener('error', () => {
       window.clearTimeout(timeout)
       onDelivery(false)
@@ -44,5 +53,5 @@ export function showDesktopNotification(title: string, body: string | undefined,
 export function showCloseNotification(primary: Frame, otherFrames: readonly Frame[], onDelivery: (delivered: boolean) => void) {
   const interval = primary.minutes < 60 ? `${primary.minutes} minute` : `${primary.minutes / 60} hour`
   const body = otherFrames.length ? `Also ${otherFrames.map(frame => frame.id).join(', ')}` : undefined
-  showDesktopNotification(`${interval} candle closed`, body, onDelivery)
+  showDesktopNotification(`${interval} candle closed`, body, onDelivery, candleNotificationDuration)
 }
