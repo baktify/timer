@@ -1,0 +1,6 @@
+@import '@fontsource-variable/inter';
+
+body {
+  margin: 0;
+  min-width: 280px;
+}
